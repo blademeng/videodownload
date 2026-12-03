@@ -312,22 +312,30 @@ function getBasename(pathStr) {
   return parts[parts.length - 1] || "video.mp4";
 }
 
-/**
- * Cross-origin <a download> is ignored by browsers when the server does not send
- * Content-Disposition: attachment (/api/download/* sends inline MIME).
- * For files <= 200 MiB, fetch with Bearer auth -> same-origin Blob -> native save dialog.
- * For larger files, fall back to direct streamed download in a new tab to avoid mobile OOM.
- */
-async function handleSaveCompletedFile(item, buttonEl) {
-  if (!item?.filename) return;
-  const sizeBytes = Number(item.file_size || item.total_bytes || 0);
-  const maxBlobBytes = 200 * 1024 * 1024;
-  const basename = getBasename(item.filename);
+function buildShortcutDownloadUrl(downloadPath, { includeApiKey = false } = {}) {
+  const normalized = downloadPath.startsWith("/") ? downloadPath : `/${downloadPath}`;
+  if (!includeApiKey || !state.config.apiKey) {
+    return `${state.config.backendUrl}${normalized}`;
+  }
+  const sep = normalized.includes("?") ? "&" : "?";
+  return `${state.config.backendUrl}${normalized}${sep}apikey=${encodeURIComponent(state.config.apiKey)}`;
+}
 
-  if (sizeBytes > maxBlobBytes) {
-    showToast("文件超过 200 MB，已在新标签页打开流式直链（请右键或点浏览器保存）");
-    window.open(buildDownloadUrl(item, { includeApiKey: true }), "_blank", "noopener,noreferrer");
-    return;
+/**
+ * Fetches a media file via CORS with Authorization: Bearer (so browser sends
+ * Origin: https://blademeng.github.io, satisfying YTPTube's Sec-Fetch-Site check
+ * without leaking apikey in URLs) and triggers a same-origin Blob file save.
+ */
+async function downloadViaCorsBlob({ fetchUrl, fallbackDirectUrl, filename, expectedBytes = 0, buttonEl = null, defaultLabel = "保存文件" }) {
+  const maxBlobBytes = 500 * 1024 * 1024;
+  if (expectedBytes > maxBlobBytes) {
+    try {
+      await navigator.clipboard.writeText(fallbackDirectUrl);
+      showToast("文件超过 500 MB，已复制直链：请新建空白标签页粘贴地址栏直接下载", "ok");
+    } catch {
+      showToast("文件超过 500 MB，建议点击「打开完整后台」在服务端直接下载", "err");
+    }
+    return false;
   }
 
   const origText = buttonEl ? buttonEl.textContent : "";
@@ -337,7 +345,7 @@ async function handleSaveCompletedFile(item, buttonEl) {
   }
 
   const controller = new AbortController();
-  const timeoutMs = 180000;
+  const timeoutMs = 240000;
   let released = false;
   const release = () => {
     if (released) return;
@@ -345,7 +353,7 @@ async function handleSaveCompletedFile(item, buttonEl) {
     clearTimeout(timer);
     if (buttonEl) {
       buttonEl.disabled = false;
-      buttonEl.textContent = origText || "保存到本地";
+      buttonEl.textContent = origText || defaultLabel;
     }
   };
   const timer = setTimeout(() => {
@@ -358,38 +366,82 @@ async function handleSaveCompletedFile(item, buttonEl) {
     if (state.config.apiKey) {
       headers.Authorization = `Bearer ${state.config.apiKey}`;
     }
-    const resp = await fetch(buildDownloadUrl(item, { includeApiKey: false }), {
+    const resp = await fetch(fetchUrl, {
       method: "GET",
       headers,
       mode: "cors",
       credentials: "omit",
       signal: controller.signal,
     });
+
     if (!resp.ok) {
-      throw new Error(`HTTP ${resp.status} ${resp.statusText}`);
+      let detail = `HTTP ${resp.status} ${resp.statusText}`;
+      try {
+        const errJson = await resp.json();
+        if (errJson?.error) detail = errJson.error;
+      } catch {
+        // ignore non-json error body
+      }
+      throw new Error(detail);
     }
-    const blob = await resp.blob();
+
+    const contentType = resp.headers.get("Content-Type") || "application/octet-stream";
+    const totalHeader = Number(resp.headers.get("Content-Length") || expectedBytes || 0);
+    let blob;
+
+    if (resp.body && typeof resp.body.getReader === "function") {
+      const reader = resp.body.getReader();
+      const chunks = [];
+      let received = 0;
+      let lastUpdate = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        received += value.byteLength;
+        const now = Date.now();
+        if (buttonEl && now - lastUpdate > 200) {
+          lastUpdate = now;
+          const pct = totalHeader > 0 ? ` ${Math.min(99, Math.round((received / totalHeader) * 100))}%` : "";
+          buttonEl.textContent = `下载中 ${formatBytes(received)}${pct}`;
+        }
+      }
+      blob = new Blob(chunks, { type: contentType });
+    } else {
+      blob = await resp.blob();
+    }
+
     const objUrl = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = objUrl;
-    a.download = basename;
+    a.download = filename || "video.mp4";
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(objUrl), 60000);
-    showToast(`已开始保存：${basename}`, "ok");
+    showToast(`下载完成，已保存：${filename || "video.mp4"}`, "ok");
+    return true;
   } catch (err) {
-    showToast(`保存到本地失败（${err.message}），可尝试点击「在线预览」后另存`, "err");
+    const msg = err?.name === "AbortError" ? "下载超时（>4 分钟）" : (err?.message || "未知错误");
+    showToast(`下载失败：${msg}`, "err");
+    return false;
   } finally {
     release();
   }
 }
 
-function buildShortcutDownloadUrl(downloadPath) {
-  const normalized = downloadPath.startsWith("/") ? downloadPath : `/${downloadPath}`;
-  const sep = normalized.includes("?") ? "&" : "?";
-  const qs = state.config.apiKey ? `${sep}apikey=${encodeURIComponent(state.config.apiKey)}` : "";
-  return `${state.config.backendUrl}${normalized}${qs}`;
+async function handleSaveCompletedFile(item, buttonEl) {
+  if (!item?.filename) return;
+  const sizeBytes = Number(item.file_size || item.total_bytes || 0);
+  const basename = getBasename(item.filename);
+  await downloadViaCorsBlob({
+    fetchUrl: buildDownloadUrl(item, { includeApiKey: false }),
+    fallbackDirectUrl: buildDownloadUrl(item, { includeApiKey: true }),
+    filename: basename,
+    expectedBytes: sizeBytes,
+    buttonEl,
+    defaultLabel: "保存到本地",
+  });
 }
 
 function showToast(message, kind = "info") {
@@ -572,6 +624,7 @@ function getValidatedUrl() {
 
 function showPreview({ title, uploader, duration, extractor, thumbnail, directInfo = null, fallbackMsg = "" }) {
   el.previewCard.classList.remove("hidden");
+  el.previewCard.classList.toggle("no-thumb", !thumbnail);
   if (thumbnail) {
     el.previewThumb.src = thumbnail;
     el.previewThumb.classList.remove("hidden");
@@ -585,6 +638,7 @@ function showPreview({ title, uploader, duration, extractor, thumbnail, directIn
   el.previewUploader.textContent = uploader ? `作者：${uploader}` : "";
 
   el.previewDirectBox.textContent = "";
+  let directSaveBtn = null;
   if (directInfo && directInfo.download_url) {
     el.previewDirectBox.className = "preview-direct-box";
     const infoSpan = document.createElement("span");
@@ -592,13 +646,23 @@ function showPreview({ title, uploader, duration, extractor, thumbnail, directIn
     const metaParts = [directInfo.resolution || directInfo.format_note, directInfo.ext?.toUpperCase(), sizeText].filter(Boolean);
     infoSpan.textContent = `直下就绪${metaParts.length ? `（${metaParts.join(" · ")}）` : ""}`;
 
-    const link = document.createElement("a");
-    link.className = "btn btn-primary btn-sm";
-    link.href = buildShortcutDownloadUrl(directInfo.download_url);
-    link.download = directInfo.filename || "video.mp4";
-    link.textContent = "立即保存 MP4";
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "btn btn-primary btn-sm";
+    saveBtn.textContent = "立即保存 MP4";
+    saveBtn.addEventListener("click", () =>
+      downloadViaCorsBlob({
+        fetchUrl: buildShortcutDownloadUrl(directInfo.download_url, { includeApiKey: false }),
+        fallbackDirectUrl: buildShortcutDownloadUrl(directInfo.download_url, { includeApiKey: true }),
+        filename: directInfo.filename || "video.mp4",
+        expectedBytes: Number(directInfo.filesize || 0),
+        buttonEl: saveBtn,
+        defaultLabel: "立即保存 MP4",
+      })
+    );
+    directSaveBtn = saveBtn;
 
-    el.previewDirectBox.append(infoSpan, link);
+    el.previewDirectBox.append(infoSpan, saveBtn);
   } else if (fallbackMsg) {
     el.previewDirectBox.className = "preview-direct-box fallback";
     const span = document.createElement("span");
@@ -614,6 +678,7 @@ function showPreview({ title, uploader, duration, extractor, thumbnail, directIn
   } else {
     el.previewDirectBox.className = "preview-direct-box hidden";
   }
+  return { directSaveBtn };
 }
 
 async function handleDirectDownload() {
@@ -625,7 +690,7 @@ async function handleDirectDownload() {
     return;
   }
 
-  await runWithUiLock("direct", el.directBtn, 45000, async () => {
+  await runWithUiLock("direct", el.directBtn, 260000, async () => {
     const preset = el.presetSelect.value || "default";
     showToast("正在解析直下链接（不占服务器盘）...");
     try {
@@ -635,24 +700,21 @@ async function handleDirectDownload() {
         throw new Error("该链接未返回单文件预合并流");
       }
 
-      showPreview({
+      const { directSaveBtn } = showPreview({
         title: info.title || info.filename,
         duration: info.duration,
         extractor: detectPlatform(url) || "直下流",
         directInfo: info,
       });
 
-      // Trigger direct download via browser anchor
-      const dlUrl = buildShortcutDownloadUrl(info.download_url);
-      const a = document.createElement("a");
-      a.href = dlUrl;
-      a.download = info.filename || "video.mp4";
-      a.rel = "noopener";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-
-      showToast("已触发下载！若手机浏览器拦截弹出，请点预览区「立即保存 MP4」", "ok");
+      await downloadViaCorsBlob({
+        fetchUrl: buildShortcutDownloadUrl(info.download_url, { includeApiKey: false }),
+        fallbackDirectUrl: buildShortcutDownloadUrl(info.download_url, { includeApiKey: true }),
+        filename: info.filename || "video.mp4",
+        expectedBytes: Number(info.filesize || 0),
+        buttonEl: directSaveBtn,
+        defaultLabel: "立即保存 MP4",
+      });
     } catch (err) {
       showPreview({
         title: url,

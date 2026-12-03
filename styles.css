@@ -452,6 +452,10 @@ select:focus {
   align-items: start;
 }
 
+.preview-card.no-thumb {
+  grid-template-columns: 1fr;
+}
+
 .preview-thumb {
   width: 100%;
   aspect-ratio: 16 / 9;
