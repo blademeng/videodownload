@@ -57,8 +57,8 @@
     <main class="main-stack">
       <section id="setup-banner" class="banner banner-warn hidden" role="status">
         <div>
-          <strong>尚未连接到 YTPTube 后端</strong>
-          <p>请先配置你在 <code>ssh-bladeai</code> 上绑定的 HTTPS 后端域名与 API Key（仅保存在当前浏览器本地，不上传任何第三方）。</p>
+          <strong id="setup-banner-title">尚未连接到 YTPTube 后端</strong>
+          <p id="setup-banner-desc">请先配置你在 <code>ssh-bladeai</code> 上绑定的 HTTPS 后端域名与 API Key（仅保存在当前浏览器本地，不上传任何第三方）。</p>
         </div>
         <button id="banner-setup-btn" class="btn btn-primary btn-sm" type="button">立即配置</button>
       </section>
@@ -175,7 +175,7 @@
           id="cfg-backend-url"
           type="url"
           required
-          placeholder="https://dl.yourdomain.com"
+          placeholder="https://ytp.alphalook.com"
           autocomplete="url"
           spellcheck="false"
         />

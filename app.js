@@ -4,13 +4,13 @@
 const STORAGE_KEY = "videodownload.config.v1";
 const THEME_KEY = "videodownload.theme.v1";
 
-// Optional default HTTPS backend URL (leave empty until subdomain is configured).
-const DEFAULT_BACKEND_URL = "";
+// Default HTTPS backend URL (API key is NEVER stored in code; user enters it into localStorage).
+const DEFAULT_BACKEND_URL = "https://ytp.alphalook.com";
 
 const QUALITY_CLI = {
   best_mp4: '-f "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b" --merge-output-format mp4',
-  "1080p_mp4": '-f "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b[height<=1080]" --merge-output-format mp4',
-  "720p_mp4": '-f "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b[height<=720]" --merge-output-format mp4',
+  "1080p_mp4": '-f "bv*[height<=?1080][ext=mp4]+ba[ext=m4a]/b[height<=?1080][ext=mp4]/bv*[height<=?1080]+ba/b[height<=?1080]/b[ext=mp4]/b" --merge-output-format mp4',
+  "720p_mp4": '-f "bv*[height<=?720][ext=mp4]+ba[ext=m4a]/b[height<=?720][ext=mp4]/bv*[height<=?720]+ba/b[height<=?720]/b[ext=mp4]/b" --merge-output-format mp4',
   best_raw: "",
   audio_mp3: "-x --audio-format mp3",
 };
@@ -38,6 +38,8 @@ const el = {
   themeToggle: document.getElementById("theme-toggle"),
   openSettingsBtn: document.getElementById("open-settings-btn"),
   setupBanner: document.getElementById("setup-banner"),
+  setupBannerTitle: document.getElementById("setup-banner-title"),
+  setupBannerDesc: document.getElementById("setup-banner-desc"),
   bannerSetupBtn: document.getElementById("banner-setup-btn"),
   urlInput: document.getElementById("url-input"),
   platformBadge: document.getElementById("platform-badge"),
@@ -410,7 +412,18 @@ function setConnectionStatus(kind, text) {
 
 function syncConfigUI() {
   const hasUrl = Boolean(state.config.backendUrl);
-  el.setupBanner.classList.toggle("hidden", hasUrl);
+  const hasKey = Boolean(state.config.apiKey);
+  const needsSetup = !hasUrl || !hasKey;
+  el.setupBanner.classList.toggle("hidden", !needsSetup);
+
+  if (hasUrl && !hasKey) {
+    el.setupBannerTitle.textContent = "还差一步：填入 YTPTube API Key";
+    el.setupBannerDesc.textContent = `已默认指向 ${state.config.backendUrl}，请点击右侧按钮粘贴你在后端创建的 ytp_... API Key（仅存当前浏览器本地）。`;
+  } else if (!hasUrl) {
+    el.setupBannerTitle.textContent = "尚未连接到 YTPTube 后端";
+    el.setupBannerDesc.textContent = "请先配置 HTTPS 后端域名与 API Key（仅保存在当前浏览器本地，不上传任何第三方）。";
+  }
+
   if (hasUrl) {
     el.openYtptubeLink.href = state.config.backendUrl;
     el.openYtptubeLink.classList.remove("hidden");
@@ -423,6 +436,13 @@ function syncConfigUI() {
 async function verifyAndBootstrap() {
   if (!state.config.backendUrl) {
     syncConfigUI();
+    renderLists();
+    return;
+  }
+
+  if (!state.config.apiKey) {
+    syncConfigUI();
+    setConnectionStatus("warn", "待填 API Key");
     renderLists();
     return;
   }
@@ -599,8 +619,9 @@ function showPreview({ title, uploader, duration, extractor, thumbnail, directIn
 async function handleDirectDownload() {
   const url = getValidatedUrl();
   if (!url) return;
-  if (!state.config.backendUrl) {
+  if (!state.config.backendUrl || !state.config.apiKey) {
     openSettingsDialog();
+    showToast("请先粘贴 YTPTube API Key", "err");
     return;
   }
 
@@ -646,8 +667,9 @@ async function handleDirectDownload() {
 async function handleEnqueueDownload() {
   const url = getValidatedUrl();
   if (!url) return;
-  if (!state.config.backendUrl) {
+  if (!state.config.backendUrl || !state.config.apiKey) {
     openSettingsDialog();
+    showToast("请先粘贴 YTPTube API Key", "err");
     return;
   }
 
@@ -679,8 +701,9 @@ async function handleEnqueueDownload() {
 async function handleInspect() {
   const url = getValidatedUrl();
   if (!url) return;
-  if (!state.config.backendUrl) {
+  if (!state.config.backendUrl || !state.config.apiKey) {
     openSettingsDialog();
+    showToast("请先粘贴 YTPTube API Key", "err");
     return;
   }
 
@@ -763,10 +786,10 @@ function renderLists() {
 
 function renderPanel(container, items, storeType, emptyText) {
   container.textContent = "";
-  if (!state.config.backendUrl) {
+  if (!state.config.backendUrl || !state.config.apiKey) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
-    empty.textContent = "配置后端 HTTPS 地址与 API Key 后即可查看实时队列与已完成视频";
+    empty.textContent = "填入 YTPTube API Key 后即可查看实时队列与已完成视频";
     container.appendChild(empty);
     return;
   }
