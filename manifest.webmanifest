@@ -1,0 +1,18 @@
+{
+  "name": "VideoDownload · 跨平台视频下载器",
+  "short_name": "VideoDownload",
+  "description": "支持 LinkedIn / YouTube / X.com 的跨平台自托管视频下载前端",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0e1014",
+  "theme_color": "#0f62fe",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

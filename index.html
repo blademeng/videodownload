@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f1115" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="视频下载器" />
+  <title>VideoDownload · 跨平台视频下载器</title>
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon.svg" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3v12" />
+            <path d="m7 10 5 5 5-5" />
+            <path d="M5 19h14" />
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">VideoDownload</h1>
+          <p class="brand-sub">LinkedIn · YouTube · X.com · 1000+ 站点</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="connection-pill" class="status-pill" type="button" title="点击配置后端连接">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="connection-text">未配置后端</span>
+        </button>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="切换深浅主题" title="切换深浅主题">
+          <svg id="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+          </svg>
+          <svg id="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+          </svg>
+        </button>
+        <button id="open-settings-btn" class="icon-btn" type="button" aria-label="后端连接设置" title="后端连接设置">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="main-stack">
+      <section id="setup-banner" class="banner banner-warn hidden" role="status">
+        <div>
+          <strong>尚未连接到 YTPTube 后端</strong>
+          <p>请先配置你在 <code>ssh-bladeai</code> 上绑定的 HTTPS 后端域名与 API Key（仅保存在当前浏览器本地，不上传任何第三方）。</p>
+        </div>
+        <button id="banner-setup-btn" class="btn btn-primary btn-sm" type="button">立即配置</button>
+      </section>
+
+      <section class="card hero-card">
+        <div class="input-header">
+          <label for="url-input" class="field-label">粘贴视频分享链接</label>
+          <span id="platform-badge" class="platform-badge hidden"></span>
+        </div>
+
+        <div class="url-row">
+          <input
+            id="url-input"
+            type="url"
+            inputmode="url"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="https://lnkd.in/p/... 或 YouTube / X.com 视频链接"
+          />
+          <button id="paste-btn" class="btn btn-ghost" type="button" title="从剪贴板粘贴">粘贴</button>
+          <button id="clear-btn" class="btn btn-ghost hidden" type="button" title="清空">清空</button>
+        </div>
+
+        <div class="options-grid">
+          <label class="select-field">
+            <span>画质 / 格式（服务端混流）</span>
+            <select id="quality-select">
+              <option value="best_mp4">最高画质 MP4（推荐 · 手机兼容性最佳）</option>
+              <option value="1080p_mp4">1080p MP4</option>
+              <option value="720p_mp4">720p MP4（省流量）</option>
+              <option value="best_raw">原始最佳流（不重封装）</option>
+              <option value="audio_mp3">仅提取音频（MP3）</option>
+            </select>
+          </label>
+
+          <label class="select-field">
+            <span>服务器预设（Preset / Cookie 配置）</span>
+            <select id="preset-select">
+              <option value="default">default（默认）</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="action-row">
+          <button id="direct-btn" class="btn btn-primary" type="button">
+            <span>极速直下 MP4</span>
+            <small>适合 LinkedIn / X · 不占服务器盘</small>
+          </button>
+          <button id="queue-btn" class="btn btn-secondary" type="button">
+            <span>服务端高清下载</span>
+            <small>支持 YouTube 1080p/4K 混流与队列</small>
+          </button>
+          <button id="inspect-btn" class="btn btn-ghost" type="button">解析预览</button>
+        </div>
+
+        <div id="preview-card" class="preview-card hidden" aria-live="polite">
+          <img id="preview-thumb" class="preview-thumb" alt="视频封面" referrerpolicy="no-referrer" />
+          <div class="preview-meta">
+            <div class="preview-title-row">
+              <span id="preview-extractor" class="chip"></span>
+              <span id="preview-duration" class="mono-muted"></span>
+            </div>
+            <h2 id="preview-title" class="preview-title"></h2>
+            <p id="preview-uploader" class="preview-uploader"></p>
+            <div id="preview-direct-box" class="preview-direct-box hidden"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card list-card">
+        <div class="section-head">
+          <div class="tabs" role="tablist" aria-label="下载列表">
+            <button id="tab-queue" class="tab active" type="button" role="tab" aria-selected="true">
+              下载中 <span id="queue-count" class="count-badge">0</span>
+            </button>
+            <button id="tab-done" class="tab" type="button" role="tab" aria-selected="false">
+              已完成 <span id="done-count" class="count-badge">0</span>
+            </button>
+          </div>
+
+          <div class="section-tools">
+            <button id="refresh-btn" class="btn btn-ghost btn-sm" type="button">刷新</button>
+            <a id="open-ytptube-link" class="btn btn-ghost btn-sm hidden" href="#" target="_blank" rel="noopener noreferrer">打开完整后台</a>
+          </div>
+        </div>
+
+        <div id="queue-panel" class="items-list" role="tabpanel"></div>
+        <div id="done-panel" class="items-list hidden" role="tabpanel"></div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>纯静态前端托管于 GitHub Pages · API Key 仅存当前浏览器 <code>localStorage</code></span>
+      <span class="footer-sep">·</span>
+      <a href="https://github.com/arabcoders/ytptube" target="_blank" rel="noopener noreferrer">Powered by YTPTube &amp; yt-dlp</a>
+    </footer>
+  </div>
+
+  <!-- Settings Modal -->
+  <dialog id="settings-dialog" class="modal">
+    <form id="settings-form" method="dialog" class="modal-card">
+      <div class="modal-head">
+        <h2>后端连接设置</h2>
+        <button id="close-settings-btn" class="icon-btn" type="button" aria-label="关闭">✕</button>
+      </div>
+
+      <p class="modal-desc">
+        填写你在 <code>ssh-bladeai</code> 上配置的 YTPTube HTTPS 地址，以及在 YTPTube 账号菜单（<code>Account → Create key</code>）生成的 API Key。
+      </p>
+
+      <label class="modal-field">
+        <span>后端 HTTPS 地址</span>
+        <input
+          id="cfg-backend-url"
+          type="url"
+          required
+          placeholder="https://dl.yourdomain.com"
+          autocomplete="url"
+          spellcheck="false"
+        />
+        <small>必须以 <code>https://</code> 开头，否则 GitHub Pages 浏览器策略会拦截混合内容请求。</small>
+      </label>
+
+      <label class="modal-field">
+        <span>YTPTube API Key</span>
+        <div class="secret-row">
+          <input
+            id="cfg-api-key"
+            type="password"
+            placeholder="ytp_..."
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button id="toggle-key-vis" class="btn btn-ghost btn-sm" type="button">显示</button>
+        </div>
+        <small>仅存储在当前设备的浏览器 <code>localStorage</code> 中，不会写入 GitHub 仓库或发往其他服务器。</small>
+      </label>
+
+      <div id="settings-test-result" class="test-result hidden" role="status"></div>
+
+      <div class="modal-actions">
+        <button id="test-conn-btn" class="btn btn-ghost" type="button">测试连接</button>
+        <div class="modal-actions-right">
+          <button id="clear-cfg-btn" class="btn btn-danger-ghost" type="button">清除配置</button>
+          <button id="save-cfg-btn" class="btn btn-primary" type="submit">保存并连接</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Video Preview Modal -->
+  <dialog id="player-dialog" class="modal modal-wide">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="player-title" class="truncate">在线预览</h2>
+        <button id="close-player-btn" class="icon-btn" type="button" aria-label="关闭">✕</button>
+      </div>
+      <video id="player-video" class="player-video" controls playsinline preload="metadata"></video>
+      <div class="modal-actions">
+        <span class="modal-desc">若浏览器未自动保存，可点击右侧按钮经安全通道保存到本地。</span>
+        <button id="player-download-link" class="btn btn-primary btn-sm" type="button">下载视频</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
