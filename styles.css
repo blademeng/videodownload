@@ -168,15 +168,6 @@ code {
   font-size: 15px;
 }
 
-.lock-footer {
-  width: 100%;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
-  display: flex;
-  justify-content: center;
-  gap: 8px;
-}
-
 .passkey-box {
   padding: 12px;
   border-radius: 10px;

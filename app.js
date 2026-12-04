@@ -46,8 +46,6 @@ const el = {
   bootstrapTokenInput: document.getElementById("bootstrap-token-input"),
   registerPasskeyBtn: document.getElementById("register-passkey-btn"),
   lockError: document.getElementById("lock-error"),
-  lockRetryBtn: document.getElementById("lock-retry-btn"),
-  lockSettingsBtn: document.getElementById("lock-settings-btn"),
   appShell: document.getElementById("app-shell"),
   connectionPill: document.getElementById("connection-pill"),
   connectionText: document.getElementById("connection-text"),
@@ -389,7 +387,7 @@ async function checkPasskeyGateStatus() {
   showLockError("");
   el.lockLoginView.classList.add("hidden");
   el.lockRegisterForm.classList.add("hidden");
-  el.lockSubtitle.textContent = `正在连接 ${state.backendUrl} ...`;
+  el.lockSubtitle.textContent = "正在准备生物验证...";
 
   try {
     const status = await apiFetchJson("/api/passkey/status", { timeoutMs: 10000, skipAuth: true });
@@ -401,14 +399,9 @@ async function checkPasskeyGateStatus() {
       el.lockSubtitle.textContent = "首次使用 · 请绑定本机指纹 / 扫脸通行密钥";
       el.lockRegisterForm.classList.remove("hidden");
     }
-  } catch (err) {
-    if (err.status === 404) {
-      el.lockSubtitle.textContent = "后端尚未启用 Passkey 生物验证网关";
-      showLockError("检测到后端还未部署 passkey-gate 容器（/api/passkey/status 返回 404）。请先在 ssh-bladeai 运行部署命令后再点「重新检测」。");
-    } else {
-      el.lockSubtitle.textContent = "无法连接后端网关";
-      showLockError(err.message || "连接失败");
-    }
+  } catch {
+    el.lockSubtitle.textContent = "认证服务暂不可用";
+    showLockError("无法连接到认证服务，请稍后刷新页面重试。");
   }
 }
 
@@ -1374,8 +1367,6 @@ function closePlayerModal() {
 function bindEvents() {
   el.unlockPasskeyBtn.addEventListener("click", handlePasskeyUnlock);
   el.lockRegisterForm.addEventListener("submit", handleFirstPasskeyRegister);
-  el.lockRetryBtn.addEventListener("click", checkPasskeyGateStatus);
-  el.lockSettingsBtn.addEventListener("click", openSettingsDialog);
   el.lockNowBtn.addEventListener("click", () => lockApp("已手动锁定"));
   el.addBackupPasskeyBtn.addEventListener("click", handleAddBackupPasskey);
 
