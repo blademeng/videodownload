@@ -1,10 +1,11 @@
-// VideoDownload Frontend · Powered by YTPTube HTTP API
-// Security note: backendUrl & API key live strictly in browser localStorage.
+// VideoDownload Frontend · Biometric Passkey Auth + YTPTube HTTP API
+// Security model:
+// - Backend YTPTube API key NEVER leaves the VPS.
+// - Every page open requires hardware-backed WebAuthn Passkey (Touch ID / Face ID).
+// - The short-lived session JWT lives strictly in JS memory (never written to localStorage).
 
-const STORAGE_KEY = "videodownload.config.v1";
+const URL_STORAGE_KEY = "videodownload.backendUrl.v2";
 const THEME_KEY = "videodownload.theme.v1";
-
-// Default HTTPS backend URL (API key is NEVER stored in code; user enters it into localStorage).
 const DEFAULT_BACKEND_URL = "https://ytp.alphalook.com";
 
 const QUALITY_CLI = {
@@ -16,13 +17,18 @@ const QUALITY_CLI = {
 };
 
 const state = {
-  config: loadConfig(),
+  backendUrl: loadBackendUrl(),
+  sessionToken: "", // Strictly in-memory only -> fresh biometric check every visit
+  registeredCount: 0,
   activeTab: "queue",
   queueItems: [],
   doneItems: [],
   pollTimer: null,
   pollingInFlight: false,
   busy: {
+    unlock: false,
+    register: false,
+    backupKey: false,
     source: false,
     direct: false,
     queue: false,
@@ -31,16 +37,23 @@ const state = {
   },
 };
 
-// DOM references
 const el = {
+  lockScreen: document.getElementById("lock-screen"),
+  lockSubtitle: document.getElementById("lock-subtitle"),
+  lockLoginView: document.getElementById("lock-login-view"),
+  unlockPasskeyBtn: document.getElementById("unlock-passkey-btn"),
+  lockRegisterForm: document.getElementById("lock-register-form"),
+  bootstrapTokenInput: document.getElementById("bootstrap-token-input"),
+  registerPasskeyBtn: document.getElementById("register-passkey-btn"),
+  lockError: document.getElementById("lock-error"),
+  lockRetryBtn: document.getElementById("lock-retry-btn"),
+  lockSettingsBtn: document.getElementById("lock-settings-btn"),
+  appShell: document.getElementById("app-shell"),
   connectionPill: document.getElementById("connection-pill"),
   connectionText: document.getElementById("connection-text"),
+  lockNowBtn: document.getElementById("lock-now-btn"),
   themeToggle: document.getElementById("theme-toggle"),
   openSettingsBtn: document.getElementById("open-settings-btn"),
-  setupBanner: document.getElementById("setup-banner"),
-  setupBannerTitle: document.getElementById("setup-banner-title"),
-  setupBannerDesc: document.getElementById("setup-banner-desc"),
-  bannerSetupBtn: document.getElementById("banner-setup-btn"),
   urlInput: document.getElementById("url-input"),
   platformBadge: document.getElementById("platform-badge"),
   pasteBtn: document.getElementById("paste-btn"),
@@ -68,11 +81,11 @@ const el = {
   settingsForm: document.getElementById("settings-form"),
   closeSettingsBtn: document.getElementById("close-settings-btn"),
   cfgBackendUrl: document.getElementById("cfg-backend-url"),
-  cfgApiKey: document.getElementById("cfg-api-key"),
-  toggleKeyVis: document.getElementById("toggle-key-vis"),
+  passkeyManageBox: document.getElementById("passkey-manage-box"),
+  passkeyCountDesc: document.getElementById("passkey-count-desc"),
+  addBackupPasskeyBtn: document.getElementById("add-backup-passkey-btn"),
   settingsTestResult: document.getElementById("settings-test-result"),
   testConnBtn: document.getElementById("test-conn-btn"),
-  clearCfgBtn: document.getElementById("clear-cfg-btn"),
   saveCfgBtn: document.getElementById("save-cfg-btn"),
   playerDialog: document.getElementById("player-dialog"),
   playerTitle: document.getElementById("player-title"),
@@ -84,33 +97,25 @@ const el = {
 
 // ---------------- Config & Theme ----------------
 
-function loadConfig() {
+function loadBackendUrl() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      return {
-        backendUrl: normalizeBaseUrl(parsed.backendUrl || DEFAULT_BACKEND_URL),
-        apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey.trim() : "",
-      };
-    }
+    // Clean up any legacy plaintext apiKey stored by v1
+    localStorage.removeItem("videodownload.config.v1");
+    const saved = localStorage.getItem(URL_STORAGE_KEY);
+    if (saved) return normalizeBaseUrl(saved);
   } catch {
-    // ignore storage parse failure
+    // ignore
   }
-  return { backendUrl: normalizeBaseUrl(DEFAULT_BACKEND_URL), apiKey: "" };
+  return normalizeBaseUrl(DEFAULT_BACKEND_URL);
 }
 
-function saveConfig(backendUrl, apiKey) {
-  state.config = {
-    backendUrl: normalizeBaseUrl(backendUrl),
-    apiKey: (apiKey || "").trim(),
-  };
+function saveBackendUrl(url) {
+  state.backendUrl = normalizeBaseUrl(url || DEFAULT_BACKEND_URL);
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state.config));
+    localStorage.setItem(URL_STORAGE_KEY, state.backendUrl);
   } catch {
-    showToast("无法写入 localStorage（可能处于无痕模式）", "err");
+    // ignore
   }
-  syncConfigUI();
 }
 
 function normalizeBaseUrl(value) {
@@ -143,25 +148,119 @@ function initTheme() {
   });
 }
 
-// ---------------- Bounded Network Helper (No UI Lock Deadlocks) ----------------
+// ---------------- Native WebAuthn Helpers (Zero CDN Dependencies) ----------------
 
-/**
- * Wraps fetch + body reading under one shared AbortController deadline.
- * Ensures UI locks NEVER depend on an unbounded promise settling.
- */
-async function apiFetchJson(path, { method = "GET", body = null, timeoutMs = 20000, configOverride = null } = {}) {
-  const cfg = configOverride || state.config;
-  if (!cfg.backendUrl) {
-    throw new Error("请先在右上角配置后端 HTTPS 地址");
+function b64urlToUint8(b64url) {
+  const base64 = String(b64url).replace(/-/g, "+").replace(/_/g, "/");
+  const pad = "=".repeat((4 - (base64.length % 4)) % 4);
+  const bin = atob(base64 + pad);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+function bufToB64url(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function assertWebAuthnSupported() {
+  if (!window.PublicKeyCredential || !navigator.credentials) {
+    throw new Error("当前浏览器不支持 WebAuthn 通行密钥（请使用 Safari / Chrome / Edge）");
   }
-  if (window.location.protocol === "https:" && cfg.backendUrl.startsWith("http://")) {
-    throw new Error("当前页面为 HTTPS，后端地址必须使用 https://（否则会被浏览器混合内容策略拦截）");
+}
+
+async function runBrowserPasskeyCreate(optionsJSON) {
+  assertWebAuthnSupported();
+  const publicKey =
+    typeof PublicKeyCredential.parseCreationOptionsFromJSON === "function"
+      ? PublicKeyCredential.parseCreationOptionsFromJSON(optionsJSON)
+      : {
+          ...optionsJSON,
+          challenge: b64urlToUint8(optionsJSON.challenge),
+          user: {
+            ...optionsJSON.user,
+            id: b64urlToUint8(optionsJSON.user.id),
+          },
+          excludeCredentials: (optionsJSON.excludeCredentials || []).map((c) => ({
+            ...c,
+            id: b64urlToUint8(c.id),
+          })),
+        };
+
+  const cred = await navigator.credentials.create({ publicKey });
+  if (!cred) throw new Error("已取消指纹 / 扫脸绑定");
+
+  if (typeof cred.toJSON === "function") {
+    return cred.toJSON();
+  }
+  return {
+    id: cred.id,
+    rawId: bufToB64url(cred.rawId),
+    type: cred.type,
+    authenticatorAttachment: cred.authenticatorAttachment || undefined,
+    clientExtensionResults: cred.getClientExtensionResults ? cred.getClientExtensionResults() : {},
+    response: {
+      clientDataJSON: bufToB64url(cred.response.clientDataJSON),
+      attestationObject: bufToB64url(cred.response.attestationObject),
+      transports: typeof cred.response.getTransports === "function" ? cred.response.getTransports() : undefined,
+    },
+  };
+}
+
+async function runBrowserPasskeyGet(optionsJSON) {
+  assertWebAuthnSupported();
+  const publicKey =
+    typeof PublicKeyCredential.parseRequestOptionsFromJSON === "function"
+      ? PublicKeyCredential.parseRequestOptionsFromJSON(optionsJSON)
+      : {
+          ...optionsJSON,
+          challenge: b64urlToUint8(optionsJSON.challenge),
+          allowCredentials: (optionsJSON.allowCredentials || []).map((c) => ({
+            ...c,
+            id: b64urlToUint8(c.id),
+          })),
+        };
+
+  const cred = await navigator.credentials.get({ publicKey });
+  if (!cred) throw new Error("已取消指纹 / 扫脸验证");
+
+  if (typeof cred.toJSON === "function") {
+    return cred.toJSON();
+  }
+  return {
+    id: cred.id,
+    rawId: bufToB64url(cred.rawId),
+    type: cred.type,
+    authenticatorAttachment: cred.authenticatorAttachment || undefined,
+    clientExtensionResults: cred.getClientExtensionResults ? cred.getClientExtensionResults() : {},
+    response: {
+      clientDataJSON: bufToB64url(cred.response.clientDataJSON),
+      authenticatorData: bufToB64url(cred.response.authenticatorData),
+      signature: bufToB64url(cred.response.signature),
+      userHandle: cred.response.userHandle ? bufToB64url(cred.response.userHandle) : undefined,
+    },
+  };
+}
+
+// ---------------- Bounded Network Helper ----------------
+
+async function apiFetchJson(
+  path,
+  { method = "GET", body = null, timeoutMs = 20000, extraHeaders = {}, baseUrlOverride = null, skipAuth = false } = {}
+) {
+  const base = baseUrlOverride || state.backendUrl;
+  if (!base) throw new Error("请先配置后端 HTTPS 地址");
+  if (window.location.protocol === "https:" && base.startsWith("http://")) {
+    throw new Error("当前页面为 HTTPS，后端地址必须使用 https://");
   }
 
   const controller = new AbortController();
-  const headers = { Accept: "application/json" };
-  if (cfg.apiKey) {
-    headers.Authorization = `Bearer ${cfg.apiKey}`;
+  const headers = { Accept: "application/json", ...extraHeaders };
+  if (!skipAuth && state.sessionToken) {
+    headers.Authorization = `Bearer ${state.sessionToken}`;
   }
   if (body !== null) {
     headers["Content-Type"] = "application/json";
@@ -171,12 +270,12 @@ async function apiFetchJson(path, { method = "GET", body = null, timeoutMs = 200
   const deadlinePromise = new Promise((_, reject) => {
     timeoutId = setTimeout(() => {
       controller.abort();
-      reject(new Error(`请求超时（>${Math.round(timeoutMs / 1000)}s），请检查后端网络或稍后重试`));
+      reject(new Error(`请求超时（>${Math.round(timeoutMs / 1000)}s）`));
     }, timeoutMs);
   });
 
   const requestPromise = (async () => {
-    const response = await fetch(`${cfg.backendUrl}${path}`, {
+    const response = await fetch(`${base}${path}`, {
       method,
       headers,
       body: body !== null ? JSON.stringify(body) : undefined,
@@ -202,6 +301,9 @@ async function apiFetchJson(path, { method = "GET", body = null, timeoutMs = 200
       const err = new Error(String(detail));
       err.status = response.status;
       err.payload = json;
+      if (response.status === 401 && !skipAuth && state.sessionToken) {
+        lockApp("会话已过期，请重新刷指纹 / 扫脸解锁");
+      }
       throw err;
     }
     return json;
@@ -214,7 +316,7 @@ async function apiFetchJson(path, { method = "GET", body = null, timeoutMs = 200
       throw new Error(`请求已超时（>${Math.round(timeoutMs / 1000)}s）`);
     }
     if (err instanceof TypeError) {
-      throw new Error("网络请求失败：请检查后端是否在线、HTTPS 证书是否有效，以及 YTP_CORS_ORIGINS 是否放行了当前域名");
+      throw new Error("无法连接到后端，请检查网络或确认 passkey-gate 网关已启动");
     }
     throw err;
   } finally {
@@ -222,10 +324,6 @@ async function apiFetchJson(path, { method = "GET", body = null, timeoutMs = 200
   }
 }
 
-/**
- * Single-claim lock guard: arms an upper-bound watchdog at lock acquisition time
- * so busy buttons can never become permanently stuck.
- */
 async function runWithUiLock(lockKey, buttonEl, watchdogMs, taskFn) {
   if (state.busy[lockKey]) return;
   state.busy[lockKey] = true;
@@ -246,6 +344,175 @@ async function runWithUiLock(lockKey, buttonEl, watchdogMs, taskFn) {
   } finally {
     release();
   }
+}
+
+// ---------------- Biometric Lock / Unlock Flow ----------------
+
+function showLockError(msg) {
+  if (!msg) {
+    el.lockError.classList.add("hidden");
+    el.lockError.textContent = "";
+    return;
+  }
+  el.lockError.textContent = msg;
+  el.lockError.classList.remove("hidden");
+}
+
+function lockApp(reason = "") {
+  state.sessionToken = "";
+  state.queueItems = [];
+  state.doneItems = [];
+  stopPolling();
+  el.appShell.classList.add("hidden");
+  el.lockScreen.classList.remove("hidden");
+  el.passkeyManageBox.classList.add("hidden");
+  if (reason) showToast(reason, "err");
+  checkPasskeyGateStatus();
+}
+
+async function enterUnlockedApp(token, registeredCount) {
+  state.sessionToken = token;
+  if (typeof registeredCount === "number") {
+    state.registeredCount = registeredCount;
+  }
+  el.lockScreen.classList.add("hidden");
+  el.appShell.classList.remove("hidden");
+  showLockError("");
+  const hostLabel = new URL(state.backendUrl).hostname;
+  el.connectionText.textContent = hostLabel;
+  el.passkeyManageBox.classList.remove("hidden");
+  el.passkeyCountDesc.textContent = `已绑定 ${Math.max(1, state.registeredCount)} 把通行密钥（Apple 设备经 iCloud 钥匙串自动同步）`;
+  await Promise.all([loadPresets(), refreshLists({ silent: true })]);
+}
+
+async function checkPasskeyGateStatus() {
+  showLockError("");
+  el.lockLoginView.classList.add("hidden");
+  el.lockRegisterForm.classList.add("hidden");
+  el.lockSubtitle.textContent = `正在连接 ${state.backendUrl} ...`;
+
+  try {
+    const status = await apiFetchJson("/api/passkey/status", { timeoutMs: 10000, skipAuth: true });
+    state.registeredCount = Number(status?.registeredCount || 0);
+    if (status?.hasPasskey) {
+      el.lockSubtitle.textContent = "私有下载终端 · 每次打开需通过生物验证";
+      el.lockLoginView.classList.remove("hidden");
+    } else {
+      el.lockSubtitle.textContent = "首次使用 · 请绑定本机指纹 / 扫脸通行密钥";
+      el.lockRegisterForm.classList.remove("hidden");
+    }
+  } catch (err) {
+    if (err.status === 404) {
+      el.lockSubtitle.textContent = "后端尚未启用 Passkey 生物验证网关";
+      showLockError("检测到后端还未部署 passkey-gate 容器（/api/passkey/status 返回 404）。请先在 ssh-bladeai 运行部署命令后再点「重新检测」。");
+    } else {
+      el.lockSubtitle.textContent = "无法连接后端网关";
+      showLockError(err.message || "连接失败");
+    }
+  }
+}
+
+async function handlePasskeyUnlock() {
+  await runWithUiLock("unlock", el.unlockPasskeyBtn, 90000, async () => {
+    showLockError("");
+    try {
+      const { challengeId, options } = await apiFetchJson("/api/passkey/login/options", {
+        method: "POST",
+        body: {},
+        timeoutMs: 12000,
+        skipAuth: true,
+      });
+      const assertion = await runBrowserPasskeyGet(options);
+      const result = await apiFetchJson("/api/passkey/login/verify", {
+        method: "POST",
+        body: { challengeId, response: assertion },
+        timeoutMs: 15000,
+        skipAuth: true,
+      });
+      if (!result?.verified || !result?.token) {
+        throw new Error("后端未签发有效会话令牌");
+      }
+      showToast("生物验证通过，已解锁", "ok");
+      await enterUnlockedApp(result.token, state.registeredCount || 1);
+    } catch (err) {
+      const msg = err?.name === "NotAllowedError" ? "已取消或未完成指纹 / 扫脸验证" : (err?.message || "验证失败");
+      showLockError(msg);
+    }
+  });
+}
+
+async function handleFirstPasskeyRegister(e) {
+  e.preventDefault();
+  const bootstrapToken = el.bootstrapTokenInput.value.trim();
+  if (!bootstrapToken) {
+    showLockError("请先粘贴服务器终端生成的一次性初始注册码");
+    return;
+  }
+
+  await runWithUiLock("register", el.registerPasskeyBtn, 90000, async () => {
+    showLockError("");
+    try {
+      const { challengeId, options } = await apiFetchJson("/api/passkey/register/options", {
+        method: "POST",
+        body: {},
+        extraHeaders: { "X-Register-Token": bootstrapToken },
+        timeoutMs: 15000,
+        skipAuth: true,
+      });
+      const attestation = await runBrowserPasskeyCreate(options);
+      const result = await apiFetchJson("/api/passkey/register/verify", {
+        method: "POST",
+        body: {
+          challengeId,
+          response: attestation,
+          label: navigator.platform || "Primary Device",
+        },
+        extraHeaders: { "X-Register-Token": bootstrapToken },
+        timeoutMs: 15000,
+        skipAuth: true,
+      });
+      el.bootstrapTokenInput.value = "";
+      if (!result?.verified || !result?.token) {
+        throw new Error("绑定校验失败");
+      }
+      showToast("指纹 / 扫脸通行密钥绑定成功！首次注册口已自动永久锁定", "ok");
+      await enterUnlockedApp(result.token, result.registeredCount || 1);
+    } catch (err) {
+      const msg = err?.name === "NotAllowedError" ? "已取消通行密钥创建" : (err?.message || "绑定失败");
+      showLockError(msg);
+    }
+  });
+}
+
+async function handleAddBackupPasskey() {
+  if (!state.sessionToken) return;
+  await runWithUiLock("backupKey", el.addBackupPasskeyBtn, 90000, async () => {
+    try {
+      const { challengeId, options } = await apiFetchJson("/api/passkey/register/options", {
+        method: "POST",
+        body: {},
+        timeoutMs: 15000,
+      });
+      const attestation = await runBrowserPasskeyCreate(options);
+      const result = await apiFetchJson("/api/passkey/register/verify", {
+        method: "POST",
+        body: {
+          challengeId,
+          response: attestation,
+          label: `Backup (${new Date().toISOString().slice(0, 10)})`,
+        },
+        timeoutMs: 15000,
+      });
+      if (result?.verified) {
+        state.registeredCount = result.registeredCount || state.registeredCount + 1;
+        el.passkeyCountDesc.textContent = `已绑定 ${state.registeredCount} 把通行密钥（Apple 设备经 iCloud 钥匙串自动同步）`;
+        showToast("已新增备用通行密钥", "ok");
+      }
+    } catch (err) {
+      const msg = err?.name === "NotAllowedError" ? "已取消添加备用通行密钥" : (err?.message || "添加失败");
+      showToast(`添加失败：${msg}`, "err");
+    }
+  });
 }
 
 // ---------------- Platform & Formatting Helpers ----------------
@@ -299,11 +566,16 @@ function encodePathSegments(relPath) {
     .join("/");
 }
 
-function buildDownloadUrl(item, { includeApiKey = true } = {}) {
+function buildDownloadUrl(item, { includeToken = false } = {}) {
   const rel = item.folder ? `${item.folder.replace(/\/+$/, "")}/${item.filename}` : item.filename;
   const encoded = encodePathSegments(rel);
-  const qs = includeApiKey && state.config.apiKey ? `?apikey=${encodeURIComponent(state.config.apiKey)}` : "";
-  return `${state.config.backendUrl}/api/download/${encoded}${qs}`;
+  const qs = includeToken && state.sessionToken ? `?pg_token=${encodeURIComponent(state.sessionToken)}` : "";
+  return `${state.backendUrl}/api/download/${encoded}${qs}`;
+}
+
+function buildShortcutDownloadUrl(downloadPath) {
+  const normalized = downloadPath.startsWith("/") ? downloadPath : `/${downloadPath}`;
+  return `${state.backendUrl}${normalized}`;
 }
 
 function getBasename(pathStr) {
@@ -311,29 +583,31 @@ function getBasename(pathStr) {
   return parts[parts.length - 1] || "video.mp4";
 }
 
-function buildShortcutDownloadUrl(downloadPath, { includeApiKey = false } = {}) {
-  const normalized = downloadPath.startsWith("/") ? downloadPath : `/${downloadPath}`;
-  if (!includeApiKey || !state.config.apiKey) {
-    return `${state.config.backendUrl}${normalized}`;
-  }
-  const sep = normalized.includes("?") ? "&" : "?";
-  return `${state.config.backendUrl}${normalized}${sep}apikey=${encodeURIComponent(state.config.apiKey)}`;
+function showToast(message, kind = "info") {
+  const div = document.createElement("div");
+  div.className = `toast ${kind}`;
+  div.textContent = message;
+  el.toastContainer.appendChild(div);
+  setTimeout(() => {
+    div.remove();
+  }, 4200);
 }
 
-/**
- * Fetches a media file via CORS with Authorization: Bearer (so browser sends
- * Origin: https://blademeng.github.io, satisfying YTPTube's Sec-Fetch-Site check
- * without leaking apikey in URLs) and triggers a same-origin Blob file save.
- */
+// ---------------- CORS Blob Download ----------------
+
 async function downloadViaCorsBlob({ fetchUrl, fallbackDirectUrl, filename, expectedBytes = 0, buttonEl = null, defaultLabel = "保存文件" }) {
   const maxBlobBytes = 500 * 1024 * 1024;
   if (expectedBytes > maxBlobBytes) {
-    try {
-      await navigator.clipboard.writeText(fallbackDirectUrl);
-      showToast("文件超过 500 MB，已复制直链：请新建空白标签页粘贴地址栏直接下载", "ok");
-    } catch {
-      showToast("文件超过 500 MB，请改用桌面端或本机命令行下载", "err");
+    if (fallbackDirectUrl) {
+      try {
+        await navigator.clipboard.writeText(fallbackDirectUrl);
+        showToast("文件超过 500 MB，已复制临时直链：请新建空白标签页粘贴地址栏直接下载", "ok");
+        return false;
+      } catch {
+        // fall through
+      }
     }
+    showToast("文件超过 500 MB，请改用桌面端或本机命令行下载", "err");
     return false;
   }
 
@@ -362,8 +636,8 @@ async function downloadViaCorsBlob({ fetchUrl, fallbackDirectUrl, filename, expe
 
   try {
     const headers = {};
-    if (state.config.apiKey) {
-      headers.Authorization = `Bearer ${state.config.apiKey}`;
+    if (state.sessionToken) {
+      headers.Authorization = `Bearer ${state.sessionToken}`;
     }
     const resp = await fetch(fetchUrl, {
       method: "GET",
@@ -374,12 +648,15 @@ async function downloadViaCorsBlob({ fetchUrl, fallbackDirectUrl, filename, expe
     });
 
     if (!resp.ok) {
+      if (resp.status === 401) {
+        lockApp("会话已过期，请重新刷指纹 / 扫脸解锁");
+      }
       let detail = `HTTP ${resp.status} ${resp.statusText}`;
       try {
         const errJson = await resp.json();
         if (errJson?.error) detail = errJson.error;
       } catch {
-        // ignore non-json error body
+        // ignore
       }
       throw new Error(detail);
     }
@@ -434,8 +711,8 @@ async function handleSaveCompletedFile(item, buttonEl) {
   const sizeBytes = Number(item.file_size || item.total_bytes || 0);
   const basename = getBasename(item.filename);
   await downloadViaCorsBlob({
-    fetchUrl: buildDownloadUrl(item, { includeApiKey: false }),
-    fallbackDirectUrl: buildDownloadUrl(item, { includeApiKey: true }),
+    fetchUrl: buildDownloadUrl(item, { includeToken: false }),
+    fallbackDirectUrl: buildDownloadUrl(item, { includeToken: true }),
     filename: basename,
     expectedBytes: sizeBytes,
     buttonEl,
@@ -443,81 +720,10 @@ async function handleSaveCompletedFile(item, buttonEl) {
   });
 }
 
-function showToast(message, kind = "info") {
-  const div = document.createElement("div");
-  div.className = `toast ${kind}`;
-  div.textContent = message;
-  el.toastContainer.appendChild(div);
-  setTimeout(() => {
-    div.remove();
-  }, 4200);
-}
-
-// ---------------- Backend Sync ----------------
-
-function setConnectionStatus(kind, text) {
-  el.connectionPill.classList.remove("ok", "warn", "err");
-  if (kind) el.connectionPill.classList.add(kind);
-  el.connectionText.textContent = text;
-}
-
-function syncConfigUI() {
-  const hasUrl = Boolean(state.config.backendUrl);
-  const hasKey = Boolean(state.config.apiKey);
-  const needsSetup = !hasUrl || !hasKey;
-  el.setupBanner.classList.toggle("hidden", !needsSetup);
-
-  if (hasUrl && !hasKey) {
-    el.setupBannerTitle.textContent = "还差一步：填入 YTPTube API Key";
-    el.setupBannerDesc.textContent = `已默认指向 ${state.config.backendUrl}，请点击右侧按钮粘贴你在后端创建的 ytp_... API Key（仅存当前浏览器本地）。`;
-  } else if (!hasUrl) {
-    el.setupBannerTitle.textContent = "尚未连接到 YTPTube 后端";
-    el.setupBannerDesc.textContent = "请先配置 HTTPS 后端域名与 API Key（仅保存在当前浏览器本地，不上传任何第三方）。";
-  }
-
-  if (!hasUrl) {
-    setConnectionStatus("warn", "未配置后端");
-  }
-}
-
-async function verifyAndBootstrap() {
-  if (!state.config.backendUrl) {
-    syncConfigUI();
-    renderLists();
-    return;
-  }
-
-  if (!state.config.apiKey) {
-    syncConfigUI();
-    setConnectionStatus("warn", "待填 API Key");
-    renderLists();
-    return;
-  }
-
-  setConnectionStatus("warn", "连接中...");
-  try {
-    await apiFetchJson("/api/ping/", { timeoutMs: 10000 });
-    const authStatus = await apiFetchJson("/api/auth/status", { timeoutMs: 10000 });
-    if (!authStatus?.disabled && !authStatus?.authenticated && !authStatus?.user) {
-      // Double check via presets to confirm Bearer auth works
-      await apiFetchJson("/api/presets?per_page=50", { timeoutMs: 10000 });
-    }
-    const hostLabel = new URL(state.config.backendUrl).hostname;
-    setConnectionStatus("ok", hostLabel);
-    await Promise.all([loadPresets(), refreshLists({ silent: true })]);
-  } catch (err) {
-    if (err.status === 401 || err.status === 403) {
-      setConnectionStatus("err", "API Key 无效");
-      showToast("后端鉴权失败：请在设置里核对 ytp_... API Key", "err");
-    } else {
-      setConnectionStatus("err", "连接失败");
-      showToast(err.message || "无法连接到后端", "err");
-    }
-    renderLists();
-  }
-}
+// ---------------- Presets & Queue Sync ----------------
 
 async function loadPresets() {
+  if (!state.sessionToken) return;
   try {
     const data = await apiFetchJson("/api/presets?per_page=100", { timeoutMs: 12000 });
     const items = Array.isArray(data?.items) ? data.items : [];
@@ -543,12 +749,12 @@ async function loadPresets() {
     }
     el.presetSelect.value = seen.has(currentVal) ? currentVal : "default";
   } catch {
-    // keep default preset if presets fetch fails
+    // keep default preset
   }
 }
 
 async function refreshLists({ silent = false } = {}) {
-  if (!state.config.backendUrl) return;
+  if (!state.sessionToken) return;
   if (state.pollingInFlight) return;
   state.pollingInFlight = true;
 
@@ -571,9 +777,7 @@ async function refreshLists({ silent = false } = {}) {
     renderLists();
     schedulePolling();
   } catch (err) {
-    if (!silent) {
-      showToast(`刷新列表失败：${err.message}`, "err");
-    }
+    if (!silent) showToast(`刷新列表失败：${err.message}`, "err");
     stopPolling();
   } finally {
     state.pollingInFlight = false;
@@ -582,7 +786,7 @@ async function refreshLists({ silent = false } = {}) {
 
 function schedulePolling() {
   stopPolling();
-  if (document.hidden || state.queueItems.length === 0) return;
+  if (document.hidden || !state.sessionToken || state.queueItems.length === 0) return;
   state.pollTimer = setTimeout(() => {
     refreshLists({ silent: true });
   }, 2500);
@@ -595,7 +799,7 @@ function stopPolling() {
   }
 }
 
-// ---------------- User Actions ----------------
+// ---------------- Source Direct Extraction & Download Actions ----------------
 
 function getValidatedUrl() {
   const url = el.urlInput.value.trim();
@@ -606,9 +810,7 @@ function getValidatedUrl() {
   }
   try {
     const parsed = new URL(url);
-    if (!["http:", "https:"].includes(parsed.protocol)) {
-      throw new Error("invalid protocol");
-    }
+    if (!["http:", "https:"].includes(parsed.protocol)) throw new Error("invalid");
     return parsed.href;
   } catch {
     showToast("请输入有效的 http/https 链接", "err");
@@ -617,10 +819,6 @@ function getValidatedUrl() {
   }
 }
 
-/**
- * Extracts progressive, non-IP-locked upstream CDN direct video URLs from yt-dlp url/info payload.
- * Returns { formats: [...], ipLocked: boolean, cdnHost: string }.
- */
 function extractDirectSourceFormats(info) {
   const rawList = Array.isArray(info?.formats) && info.formats.length > 0
     ? info.formats
@@ -644,8 +842,6 @@ function extractDirectSourceFormats(info) {
     const proto = String(f.protocol || "").toLowerCase();
     if (manifestProtos.has(proto) || proto.includes("m3u8") || proto.includes("dash")) continue;
     if (/\.(m3u8|mpd|f4m)(\?|$)/i.test(parsed.pathname)) continue;
-
-    // Skip video-only or audio-only split streams (require muxed or unknown-codec progressive like LinkedIn)
     if (f.vcodec === "none" || f.acodec === "none") continue;
 
     const host = parsed.hostname.toLowerCase();
@@ -694,22 +890,13 @@ function extractDirectSourceFormats(info) {
 
 function formatSourceQualityLabel(fmt, idx) {
   const parts = [];
-  if (fmt.height > 0) {
-    parts.push(`${fmt.height}p`);
-  } else if (fmt.formatNote) {
-    parts.push(fmt.formatNote);
-  } else if (fmt.tbr > 0) {
-    parts.push(`${Math.round(fmt.tbr)} kbps`);
-  } else {
-    parts.push(idx === 0 ? "最高画质" : `档位 ${idx + 1}`);
-  }
-  if (fmt.height > 0 && fmt.tbr > 0) {
-    parts.push(`${Math.round(fmt.tbr)} kbps`);
-  }
+  if (fmt.height > 0) parts.push(`${fmt.height}p`);
+  else if (fmt.formatNote) parts.push(fmt.formatNote);
+  else if (fmt.tbr > 0) parts.push(`${Math.round(fmt.tbr)} kbps`);
+  else parts.push(idx === 0 ? "最高画质" : `档位 ${idx + 1}`);
+  if (fmt.height > 0 && fmt.tbr > 0) parts.push(`${Math.round(fmt.tbr)} kbps`);
   parts.push(fmt.ext.toUpperCase());
-  if (fmt.filesize > 0) {
-    parts.push(formatBytes(fmt.filesize));
-  }
+  if (fmt.filesize > 0) parts.push(formatBytes(fmt.filesize));
   return parts.join(" · ");
 }
 
@@ -829,8 +1016,8 @@ function showPreview({
     saveBtn.textContent = "立即保存 MP4";
     saveBtn.addEventListener("click", () =>
       downloadViaCorsBlob({
-        fetchUrl: buildShortcutDownloadUrl(directInfo.download_url, { includeApiKey: false }),
-        fallbackDirectUrl: buildShortcutDownloadUrl(directInfo.download_url, { includeApiKey: true }),
+        fetchUrl: buildShortcutDownloadUrl(directInfo.download_url),
+        fallbackDirectUrl: "",
         filename: directInfo.filename || "video.mp4",
         expectedBytes: Number(directInfo.filesize || 0),
         buttonEl: saveBtn,
@@ -860,12 +1047,7 @@ function showPreview({
 
 async function handleSourceDirect() {
   const url = getValidatedUrl();
-  if (!url) return;
-  if (!state.config.backendUrl || !state.config.apiKey) {
-    openSettingsDialog();
-    showToast("请先粘贴 YTPTube API Key", "err");
-    return;
-  }
+  if (!url || !state.sessionToken) return;
 
   await runWithUiLock("source", el.sourceBtn, 45000, async () => {
     const preset = el.presetSelect.value || "default";
@@ -914,12 +1096,7 @@ async function handleSourceDirect() {
 
 async function handleDirectDownload() {
   const url = getValidatedUrl();
-  if (!url) return;
-  if (!state.config.backendUrl || !state.config.apiKey) {
-    openSettingsDialog();
-    showToast("请先粘贴 YTPTube API Key", "err");
-    return;
-  }
+  if (!url || !state.sessionToken) return;
 
   await runWithUiLock("direct", el.directBtn, 260000, async () => {
     const preset = el.presetSelect.value || "default";
@@ -927,9 +1104,7 @@ async function handleDirectDownload() {
     try {
       const qs = new URLSearchParams({ url, preset });
       const info = await apiFetchJson(`/api/yt-dlp/shortcut/info?${qs.toString()}`, { timeoutMs: 40000 });
-      if (!info?.download_url) {
-        throw new Error("该链接未返回单文件预合并流");
-      }
+      if (!info?.download_url) throw new Error("该链接未返回单文件预合并流");
 
       const { directSaveBtn } = showPreview({
         title: info.title || info.filename,
@@ -939,8 +1114,8 @@ async function handleDirectDownload() {
       });
 
       await downloadViaCorsBlob({
-        fetchUrl: buildShortcutDownloadUrl(info.download_url, { includeApiKey: false }),
-        fallbackDirectUrl: buildShortcutDownloadUrl(info.download_url, { includeApiKey: true }),
+        fetchUrl: buildShortcutDownloadUrl(info.download_url),
+        fallbackDirectUrl: "",
         filename: info.filename || "video.mp4",
         expectedBytes: Number(info.filesize || 0),
         buttonEl: directSaveBtn,
@@ -959,29 +1134,16 @@ async function handleDirectDownload() {
 
 async function handleEnqueueDownload() {
   const url = getValidatedUrl();
-  if (!url) return;
-  if (!state.config.backendUrl || !state.config.apiKey) {
-    openSettingsDialog();
-    showToast("请先粘贴 YTPTube API Key", "err");
-    return;
-  }
+  if (!url || !state.sessionToken) return;
 
   await runWithUiLock("queue", el.queueBtn, 25000, async () => {
     const preset = el.presetSelect.value || "default";
     const cli = QUALITY_CLI[el.qualitySelect.value] ?? "";
-    const payload = {
-      url,
-      preset,
-      auto_start: true,
-    };
+    const payload = { url, preset, auto_start: true };
     if (cli) payload.cli = cli;
 
     try {
-      await apiFetchJson("/api/history/", {
-        method: "POST",
-        body: payload,
-        timeoutMs: 20000,
-      });
+      await apiFetchJson("/api/history/", { method: "POST", body: payload, timeoutMs: 20000 });
       showToast("已提交到服务端队列，开始高速下载与混流", "ok");
       switchTab("queue");
       await refreshLists({ silent: true });
@@ -992,16 +1154,11 @@ async function handleEnqueueDownload() {
 }
 
 async function handleDeleteItem(storeType, item) {
-  const id = item._id;
-  if (!id) return;
+  if (!item?._id || !state.sessionToken) return;
   try {
     await apiFetchJson("/api/history/", {
       method: "DELETE",
-      body: {
-        type: storeType,
-        ids: [id],
-        remove_file: true,
-      },
+      body: { type: storeType, ids: [item._id], remove_file: true },
       timeoutMs: 15000,
     });
     showToast(storeType === "done" ? "已从服务器删除记录与文件" : "已取消并移除任务", "ok");
@@ -1012,13 +1169,9 @@ async function handleDeleteItem(storeType, item) {
 }
 
 async function handleRetryItem(item) {
-  if (!item._id) return;
+  if (!item?._id || !state.sessionToken) return;
   try {
-    await apiFetchJson("/api/history/retry", {
-      method: "POST",
-      body: { ids: [item._id] },
-      timeoutMs: 15000,
-    });
+    await apiFetchJson("/api/history/retry", { method: "POST", body: { ids: [item._id] }, timeoutMs: 15000 });
     showToast("已重新加入下载队列", "ok");
     switchTab("queue");
     await refreshLists({ silent: true });
@@ -1043,21 +1196,12 @@ function switchTab(tab) {
 function renderLists() {
   el.queueCount.textContent = String(state.queueItems.length);
   el.doneCount.textContent = String(state.doneItems.length);
-
   renderPanel(el.queuePanel, state.queueItems, "queue", "当前没有进行中的下载任务");
   renderPanel(el.donePanel, state.doneItems, "done", "暂无已完成记录（服务端每 3 天自动清理一次视频文件）");
 }
 
 function renderPanel(container, items, storeType, emptyText) {
   container.textContent = "";
-  if (!state.config.backendUrl || !state.config.apiKey) {
-    const empty = document.createElement("div");
-    empty.className = "empty-state";
-    empty.textContent = "填入 YTPTube API Key 后即可查看实时队列与已完成视频";
-    container.appendChild(empty);
-    return;
-  }
-
   if (!items || items.length === 0) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
@@ -1065,10 +1209,7 @@ function renderPanel(container, items, storeType, emptyText) {
     container.appendChild(empty);
     return;
   }
-
-  for (const item of items) {
-    container.appendChild(createItemCard(item, storeType));
-  }
+  for (const item of items) container.appendChild(createItemCard(item, storeType));
 }
 
 function createItemCard(item, storeType) {
@@ -1165,7 +1306,7 @@ function createItemCard(item, storeType) {
   actions.className = "item-actions";
 
   if (storeType === "done" && item.filename && rawStatus === "finished") {
-    const fileUrl = buildDownloadUrl(item, { includeApiKey: true });
+    const streamUrl = buildDownloadUrl(item, { includeToken: true });
 
     const dlBtn = document.createElement("button");
     dlBtn.type = "button";
@@ -1177,7 +1318,7 @@ function createItemCard(item, storeType) {
     playBtn.type = "button";
     playBtn.className = "btn btn-secondary btn-sm";
     playBtn.textContent = "在线预览";
-    playBtn.addEventListener("click", () => openPlayerModal(item, fileUrl));
+    playBtn.addEventListener("click", () => openPlayerModal(item, streamUrl));
 
     actions.append(dlBtn, playBtn);
   }
@@ -1204,16 +1345,14 @@ function createItemCard(item, storeType) {
 
 // ---------------- Modals ----------------
 
+let activePlayerItem = null;
+
 function openSettingsDialog() {
-  el.cfgBackendUrl.value = state.config.backendUrl || "";
-  el.cfgApiKey.value = state.config.apiKey || "";
-  el.cfgApiKey.type = "password";
-  el.toggleKeyVis.textContent = "显示";
+  el.cfgBackendUrl.value = state.backendUrl || DEFAULT_BACKEND_URL;
   el.settingsTestResult.className = "test-result hidden";
+  el.passkeyManageBox.classList.toggle("hidden", !state.sessionToken);
   el.settingsDialog.showModal();
 }
-
-let activePlayerItem = null;
 
 function openPlayerModal(item, streamUrl) {
   activePlayerItem = item;
@@ -1230,9 +1369,16 @@ function closePlayerModal() {
   el.playerDialog.close();
 }
 
-// ---------------- Event Wiring ----------------
+// ---------------- Events ----------------
 
 function bindEvents() {
+  el.unlockPasskeyBtn.addEventListener("click", handlePasskeyUnlock);
+  el.lockRegisterForm.addEventListener("submit", handleFirstPasskeyRegister);
+  el.lockRetryBtn.addEventListener("click", checkPasskeyGateStatus);
+  el.lockSettingsBtn.addEventListener("click", openSettingsDialog);
+  el.lockNowBtn.addEventListener("click", () => lockApp("已手动锁定"));
+  el.addBackupPasskeyBtn.addEventListener("click", handleAddBackupPasskey);
+
   el.urlInput.addEventListener("input", () => {
     const val = el.urlInput.value.trim();
     el.clearBtn.classList.toggle("hidden", !val);
@@ -1288,29 +1434,21 @@ function bindEvents() {
 
   el.connectionPill.addEventListener("click", openSettingsDialog);
   el.openSettingsBtn.addEventListener("click", openSettingsDialog);
-  el.bannerSetupBtn.addEventListener("click", openSettingsDialog);
   el.closeSettingsBtn.addEventListener("click", () => el.settingsDialog.close());
 
-  el.toggleKeyVis.addEventListener("click", () => {
-    const show = el.cfgApiKey.type === "password";
-    el.cfgApiKey.type = show ? "text" : "password";
-    el.toggleKeyVis.textContent = show ? "隐藏" : "显示";
-  });
-
   el.testConnBtn.addEventListener("click", () =>
-    runWithUiLock("test", el.testConnBtn, 18000, async () => {
-      const testCfg = {
-        backendUrl: normalizeBaseUrl(el.cfgBackendUrl.value),
-        apiKey: el.cfgApiKey.value.trim(),
-      };
+    runWithUiLock("test", el.testConnBtn, 15000, async () => {
+      const testUrl = normalizeBaseUrl(el.cfgBackendUrl.value);
       el.settingsTestResult.className = "test-result";
-      el.settingsTestResult.textContent = "正在检测后端连通性与鉴权...";
+      el.settingsTestResult.textContent = "正在检测后端网关状态...";
       try {
-        await apiFetchJson("/api/ping/", { timeoutMs: 10000, configOverride: testCfg });
-        const presets = await apiFetchJson("/api/presets?per_page=10", { timeoutMs: 10000, configOverride: testCfg });
-        const count = Array.isArray(presets?.items) ? presets.items.length : 0;
+        const status = await apiFetchJson("/api/passkey/status", {
+          timeoutMs: 10000,
+          baseUrlOverride: testUrl,
+          skipAuth: true,
+        });
         el.settingsTestResult.className = "test-result ok";
-        el.settingsTestResult.textContent = `连接成功！鉴权通过，读取到 ${count} 个服务端预设。`;
+        el.settingsTestResult.textContent = `网关在线！rpId=${status.rpId}，已绑定 ${status.registeredCount} 把通行密钥。`;
       } catch (err) {
         el.settingsTestResult.className = "test-result err";
         el.settingsTestResult.textContent = `检测失败：${err.message}`;
@@ -1318,27 +1456,19 @@ function bindEvents() {
     })
   );
 
-  el.clearCfgBtn.addEventListener("click", () => {
-    saveConfig("", "");
-    state.queueItems = [];
-    state.doneItems = [];
-    stopPolling();
-    renderLists();
-    el.settingsDialog.close();
-    showToast("已清除本机保存的后端配置", "ok");
-  });
-
   el.settingsForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     const url = normalizeBaseUrl(el.cfgBackendUrl.value);
-    const key = el.cfgApiKey.value.trim();
     if (!url) {
       showToast("请填写后端 HTTPS 地址", "err");
       return;
     }
-    saveConfig(url, key);
+    const changed = url !== state.backendUrl;
+    saveBackendUrl(url);
     el.settingsDialog.close();
-    await verifyAndBootstrap();
+    if (changed || !state.sessionToken) {
+      lockApp();
+    }
   });
 
   el.closePlayerBtn.addEventListener("click", closePlayerModal);
@@ -1353,7 +1483,7 @@ function bindEvents() {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       stopPolling();
-    } else if (state.config.backendUrl) {
+    } else if (state.sessionToken) {
       refreshLists({ silent: true });
     }
   });
@@ -1372,6 +1502,5 @@ function hydrateQueryUrl() {
 
 initTheme();
 bindEvents();
-syncConfigUI();
 hydrateQueryUrl();
-verifyAndBootstrap();
+checkPasskeyGateStatus();

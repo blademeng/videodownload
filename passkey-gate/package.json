@@ -1,0 +1,14 @@
+{
+  "name": "videodownload-passkey-gate",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Single-owner WebAuthn Passkey authentication proxy for self-hosted YTPTube",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node test.mjs"
+  },
+  "dependencies": {
+    "@simplewebauthn/server": "^14.1.0"
+  }
+}

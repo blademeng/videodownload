@@ -8,14 +8,71 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="视频下载器" />
-  <title>VideoDownload · 跨平台视频下载器</title>
+  <title>VideoDownload · 私有视频下载终端</title>
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon.svg" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <div class="app-shell">
+  <!-- Biometric Passkey Lock Screen (shown on every new visit) -->
+  <section id="lock-screen" class="lock-screen" aria-label="生物验证锁屏">
+    <div class="lock-card">
+      <div class="lock-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4" />
+          <path d="M14 13.12c0 2.38 0 6.38-1 8.88" />
+          <path d="M17.29 21.02c.12-.6.43-2.3.5-3.02" />
+          <path d="M2 12a10 10 0 0 1 18-6" />
+          <path d="M2 16h.01" />
+          <path d="M21.8 16c.2-2 .131-5.354 0-6" />
+          <path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2" />
+          <path d="M8.65 22c.21-.66.45-1.32.57-2" />
+          <path d="M9 6.8a6 6 0 0 1 9 5.2v2" />
+        </svg>
+      </div>
+      <h1 class="lock-title">VideoDownload</h1>
+      <p id="lock-subtitle" class="lock-sub">正在检测后端通行密钥状态...</p>
+
+      <!-- Enrolled mode: 1-tap Touch ID / Face ID -->
+      <div id="lock-login-view" class="lock-view hidden">
+        <button id="unlock-passkey-btn" class="btn btn-primary btn-lg" type="button">
+          <span>使用指纹 / 扫脸解锁</span>
+          <small>Touch ID · Face ID · 通行密钥（Passkey）</small>
+        </button>
+      </div>
+
+      <!-- First-time enrollment mode (locked permanently after 1st passkey) -->
+      <form id="lock-register-form" class="lock-view hidden">
+        <label class="modal-field">
+          <span>一次性初始注册码</span>
+          <input
+            id="bootstrap-token-input"
+            type="password"
+            required
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="粘贴服务器终端生成的一次性注册码"
+          />
+          <small>首次绑定本机指纹 / 扫脸并存入 iCloud 钥匙串后，注册口自动永久锁定。</small>
+        </label>
+        <button id="register-passkey-btn" class="btn btn-primary btn-lg" type="submit">
+          <span>绑定指纹 / 扫脸（首次设置）</span>
+          <small>自动经 iCloud 同步到你的 Mac 与 iPhone</small>
+        </button>
+      </form>
+
+      <div id="lock-error" class="test-result err hidden" role="alert"></div>
+
+      <div class="lock-footer">
+        <button id="lock-retry-btn" class="btn btn-ghost btn-sm" type="button">重新检测</button>
+        <button id="lock-settings-btn" class="btn btn-ghost btn-sm" type="button">后端地址</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main App Shell (unlocked in-memory only) -->
+  <div id="app-shell" class="app-shell hidden">
     <header class="topbar">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
@@ -32,10 +89,11 @@
       </div>
 
       <div class="topbar-actions">
-        <button id="connection-pill" class="status-pill" type="button" title="点击配置后端连接">
+        <button id="connection-pill" class="status-pill ok" type="button" title="点击管理通行密钥与后端地址">
           <span class="status-dot" aria-hidden="true"></span>
-          <span id="connection-text">未配置后端</span>
+          <span id="connection-text">已生物解锁</span>
         </button>
+        <button id="lock-now-btn" class="btn btn-ghost btn-sm" type="button" title="立即清除内存会话并锁定">锁定</button>
         <button id="theme-toggle" class="icon-btn" type="button" aria-label="切换深浅主题" title="切换深浅主题">
           <svg id="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="4" />
@@ -45,7 +103,7 @@
             <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
           </svg>
         </button>
-        <button id="open-settings-btn" class="icon-btn" type="button" aria-label="后端连接设置" title="后端连接设置">
+        <button id="open-settings-btn" class="icon-btn" type="button" aria-label="设置与通行密钥" title="设置与通行密钥">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3" />
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
@@ -55,14 +113,6 @@
     </header>
 
     <main class="main-stack">
-      <section id="setup-banner" class="banner banner-warn hidden" role="status">
-        <div>
-          <strong id="setup-banner-title">尚未连接到 YTPTube 后端</strong>
-          <p id="setup-banner-desc">请先配置你在 <code>ssh-bladeai</code> 上绑定的 HTTPS 后端域名与 API Key（仅保存在当前浏览器本地，不上传任何第三方）。</p>
-        </div>
-        <button id="banner-setup-btn" class="btn btn-primary btn-sm" type="button">立即配置</button>
-      </section>
-
       <section class="card hero-card">
         <div class="input-header">
           <label for="url-input" class="field-label">粘贴视频分享链接</label>
@@ -153,22 +203,22 @@
     </main>
 
     <footer class="footer">
-      <span>纯静态前端托管于 GitHub Pages · API Key 仅存当前浏览器 <code>localStorage</code></span>
+      <span>WebAuthn 通行密钥保护 · 会话仅存内存，每次打开需指纹 / 扫脸解锁</span>
       <span class="footer-sep">·</span>
       <a href="https://github.com/arabcoders/ytptube" target="_blank" rel="noopener noreferrer">Powered by YTPTube &amp; yt-dlp</a>
     </footer>
   </div>
 
-  <!-- Settings Modal -->
+  <!-- Settings & Passkey Modal -->
   <dialog id="settings-dialog" class="modal">
     <form id="settings-form" method="dialog" class="modal-card">
       <div class="modal-head">
-        <h2>后端连接设置</h2>
+        <h2>后端地址与通行密钥</h2>
         <button id="close-settings-btn" class="icon-btn" type="button" aria-label="关闭">✕</button>
       </div>
 
       <p class="modal-desc">
-        填写你在 <code>ssh-bladeai</code> 上配置的 YTPTube HTTPS 地址，以及在 YTPTube 账号菜单（<code>Account → Create key</code>）生成的 API Key。
+        认证采用硬件级 WebAuthn 通行密钥（Passkey），后端 API Key 永不离开你的服务器。
       </p>
 
       <label class="modal-field">
@@ -181,31 +231,24 @@
           autocomplete="url"
           spellcheck="false"
         />
-        <small>必须以 <code>https://</code> 开头，否则 GitHub Pages 浏览器策略会拦截混合内容请求。</small>
       </label>
 
-      <label class="modal-field">
-        <span>YTPTube API Key</span>
-        <div class="secret-row">
-          <input
-            id="cfg-api-key"
-            type="password"
-            placeholder="ytp_..."
-            autocomplete="off"
-            spellcheck="false"
-          />
-          <button id="toggle-key-vis" class="btn btn-ghost btn-sm" type="button">显示</button>
+      <div id="passkey-manage-box" class="passkey-box hidden">
+        <div class="passkey-box-row">
+          <div>
+            <strong>已绑定通行密钥</strong>
+            <p id="passkey-count-desc" class="modal-desc">已绑定 1 把通行密钥（Apple 设备通过 iCloud 钥匙串自动同步）</p>
+          </div>
+          <button id="add-backup-passkey-btn" class="btn btn-secondary btn-sm" type="button">添加备用设备</button>
         </div>
-        <small>仅存储在当前设备的浏览器 <code>localStorage</code> 中，不会写入 GitHub 仓库或发往其他服务器。</small>
-      </label>
+      </div>
 
       <div id="settings-test-result" class="test-result hidden" role="status"></div>
 
       <div class="modal-actions">
-        <button id="test-conn-btn" class="btn btn-ghost" type="button">测试连接</button>
+        <button id="test-conn-btn" class="btn btn-ghost" type="button">检测后端</button>
         <div class="modal-actions-right">
-          <button id="clear-cfg-btn" class="btn btn-danger-ghost" type="button">清除配置</button>
-          <button id="save-cfg-btn" class="btn btn-primary" type="submit">保存并连接</button>
+          <button id="save-cfg-btn" class="btn btn-primary" type="submit">保存地址</button>
         </div>
       </div>
     </form>
