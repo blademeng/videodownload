@@ -354,7 +354,7 @@ select:focus {
 
 .action-row {
   display: grid;
-  grid-template-columns: 1.15fr 1.15fr auto;
+  grid-template-columns: 1.25fr 1.15fr 0.9fr;
   gap: 10px;
   margin-top: 16px;
 }
@@ -515,6 +515,79 @@ select:focus {
 
 .preview-direct-box.fallback {
   background: var(--warn-bg);
+}
+
+.source-panel {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.source-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--ok-bg);
+  font-size: 12.5px;
+}
+
+.source-banner strong {
+  color: var(--ok);
+}
+
+.source-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.source-formats {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.source-format-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.source-format-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.source-format-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.source-footer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 4px;
 }
 
 /* Tabs & items list */

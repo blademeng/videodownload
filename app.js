@@ -23,9 +23,9 @@ const state = {
   pollTimer: null,
   pollingInFlight: false,
   busy: {
+    source: false,
     direct: false,
     queue: false,
-    inspect: false,
     refresh: false,
     test: false,
   },
@@ -47,9 +47,9 @@ const el = {
   clearBtn: document.getElementById("clear-btn"),
   qualitySelect: document.getElementById("quality-select"),
   presetSelect: document.getElementById("preset-select"),
+  sourceBtn: document.getElementById("source-btn"),
   directBtn: document.getElementById("direct-btn"),
   queueBtn: document.getElementById("queue-btn"),
-  inspectBtn: document.getElementById("inspect-btn"),
   previewCard: document.getElementById("preview-card"),
   previewThumb: document.getElementById("preview-thumb"),
   previewExtractor: document.getElementById("preview-extractor"),
@@ -64,7 +64,6 @@ const el = {
   queuePanel: document.getElementById("queue-panel"),
   donePanel: document.getElementById("done-panel"),
   refreshBtn: document.getElementById("refresh-btn"),
-  openYtptubeLink: document.getElementById("open-ytptube-link"),
   settingsDialog: document.getElementById("settings-dialog"),
   settingsForm: document.getElementById("settings-form"),
   closeSettingsBtn: document.getElementById("close-settings-btn"),
@@ -333,7 +332,7 @@ async function downloadViaCorsBlob({ fetchUrl, fallbackDirectUrl, filename, expe
       await navigator.clipboard.writeText(fallbackDirectUrl);
       showToast("文件超过 500 MB，已复制直链：请新建空白标签页粘贴地址栏直接下载", "ok");
     } catch {
-      showToast("文件超过 500 MB，建议点击「打开完整后台」在服务端直接下载", "err");
+      showToast("文件超过 500 MB，请改用桌面端或本机命令行下载", "err");
     }
     return false;
   }
@@ -476,11 +475,7 @@ function syncConfigUI() {
     el.setupBannerDesc.textContent = "请先配置 HTTPS 后端域名与 API Key（仅保存在当前浏览器本地，不上传任何第三方）。";
   }
 
-  if (hasUrl) {
-    el.openYtptubeLink.href = state.config.backendUrl;
-    el.openYtptubeLink.classList.remove("hidden");
-  } else {
-    el.openYtptubeLink.classList.add("hidden");
+  if (!hasUrl) {
     setConnectionStatus("warn", "未配置后端");
   }
 }
@@ -622,7 +617,112 @@ function getValidatedUrl() {
   }
 }
 
-function showPreview({ title, uploader, duration, extractor, thumbnail, directInfo = null, fallbackMsg = "" }) {
+/**
+ * Extracts progressive, non-IP-locked upstream CDN direct video URLs from yt-dlp url/info payload.
+ * Returns { formats: [...], ipLocked: boolean, cdnHost: string }.
+ */
+function extractDirectSourceFormats(info) {
+  const rawList = Array.isArray(info?.formats) && info.formats.length > 0
+    ? info.formats
+    : (info?.url ? [info] : []);
+
+  const manifestProtos = new Set(["m3u8", "m3u8_native", "http_dash_segments", "f4m", "ism", "rtmp", "rtsp"]);
+  const seenUrls = new Set();
+  const candidates = [];
+  let sawIpLocked = false;
+
+  for (const f of rawList) {
+    if (!f || typeof f.url !== "string") continue;
+    let parsed;
+    try {
+      parsed = new URL(f.url);
+    } catch {
+      continue;
+    }
+    if (!["http:", "https:"].includes(parsed.protocol)) continue;
+
+    const proto = String(f.protocol || "").toLowerCase();
+    if (manifestProtos.has(proto) || proto.includes("m3u8") || proto.includes("dash")) continue;
+    if (/\.(m3u8|mpd|f4m)(\?|$)/i.test(parsed.pathname)) continue;
+
+    // Skip video-only or audio-only split streams (require muxed or unknown-codec progressive like LinkedIn)
+    if (f.vcodec === "none" || f.acodec === "none") continue;
+
+    const host = parsed.hostname.toLowerCase();
+    const isIpLockedHost =
+      host === "googlevideo.com" ||
+      host.endsWith(".googlevideo.com") ||
+      parsed.searchParams.has("ip");
+    if (isIpLockedHost) {
+      sawIpLocked = true;
+      continue;
+    }
+
+    const ext = String(f.ext || "").toLowerCase();
+    if (ext && !["mp4", "webm", "mov", "m4v", "mkv"].includes(ext)) continue;
+
+    if (seenUrls.has(parsed.href)) continue;
+    seenUrls.add(parsed.href);
+
+    candidates.push({
+      url: parsed.href,
+      host,
+      ext: ext || "mp4",
+      height: Number(f.height || 0),
+      width: Number(f.width || 0),
+      tbr: Number(f.tbr || f.vbr || 0),
+      filesize: Number(f.filesize || f.filesize_approx || 0),
+      formatNote: f.format_note || "",
+      formatId: f.format_id || "",
+    });
+  }
+
+  candidates.sort((a, b) => {
+    const mp4Delta = (b.ext === "mp4" ? 1 : 0) - (a.ext === "mp4" ? 1 : 0);
+    if (mp4Delta !== 0) return mp4Delta;
+    if (b.height !== a.height) return b.height - a.height;
+    if (b.tbr !== a.tbr) return b.tbr - a.tbr;
+    return b.filesize - a.filesize;
+  });
+
+  return {
+    formats: candidates,
+    ipLocked: sawIpLocked && candidates.length === 0,
+    cdnHost: candidates[0]?.host || "",
+  };
+}
+
+function formatSourceQualityLabel(fmt, idx) {
+  const parts = [];
+  if (fmt.height > 0) {
+    parts.push(`${fmt.height}p`);
+  } else if (fmt.formatNote) {
+    parts.push(fmt.formatNote);
+  } else if (fmt.tbr > 0) {
+    parts.push(`${Math.round(fmt.tbr)} kbps`);
+  } else {
+    parts.push(idx === 0 ? "最高画质" : `档位 ${idx + 1}`);
+  }
+  if (fmt.height > 0 && fmt.tbr > 0) {
+    parts.push(`${Math.round(fmt.tbr)} kbps`);
+  }
+  parts.push(fmt.ext.toUpperCase());
+  if (fmt.filesize > 0) {
+    parts.push(formatBytes(fmt.filesize));
+  }
+  return parts.join(" · ");
+}
+
+function showPreview({
+  title,
+  uploader,
+  duration,
+  extractor,
+  thumbnail,
+  sourceDirect = null,
+  directInfo = null,
+  fallbackMsg = "",
+}) {
   el.previewCard.classList.remove("hidden");
   el.previewCard.classList.toggle("no-thumb", !thumbnail);
   if (thumbnail) {
@@ -639,12 +739,89 @@ function showPreview({ title, uploader, duration, extractor, thumbnail, directIn
 
   el.previewDirectBox.textContent = "";
   let directSaveBtn = null;
-  if (directInfo && directInfo.download_url) {
+
+  if (sourceDirect && Array.isArray(sourceDirect.formats) && sourceDirect.formats.length > 0) {
+    el.previewDirectBox.className = "source-panel";
+
+    const banner = document.createElement("div");
+    banner.className = "source-banner";
+    const bannerStrong = document.createElement("strong");
+    bannerStrong.textContent = `0 VPS 流量 · 直连源站 CDN（${sourceDirect.cdnHost}）`;
+    const bannerCount = document.createElement("span");
+    bannerCount.className = "mono-muted";
+    bannerCount.textContent = `共 ${sourceDirect.formats.length} 档直链`;
+    banner.append(bannerStrong, bannerCount);
+
+    const hint = document.createElement("p");
+    hint.className = "source-hint";
+    hint.textContent = "点击「源站打开」直连视频源站（不消耗 VPS 出站流量），新页打开后右键存储或手机点共享即可保存。";
+
+    const list = document.createElement("div");
+    list.className = "source-formats";
+
+    sourceDirect.formats.slice(0, 6).forEach((fmt, idx) => {
+      const row = document.createElement("div");
+      row.className = "source-format-row";
+
+      const meta = document.createElement("div");
+      meta.className = "source-format-meta";
+      if (idx === 0) {
+        const bestChip = document.createElement("span");
+        bestChip.className = "chip";
+        bestChip.textContent = "推荐最高";
+        meta.appendChild(bestChip);
+      }
+      const label = document.createElement("span");
+      label.textContent = formatSourceQualityLabel(fmt, idx);
+      meta.appendChild(label);
+
+      const actions = document.createElement("div");
+      actions.className = "source-format-actions";
+
+      const openLink = document.createElement("a");
+      openLink.className = idx === 0 ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
+      openLink.href = fmt.url;
+      openLink.target = "_blank";
+      openLink.rel = "noopener noreferrer";
+      openLink.textContent = "源站打开（0 流量）";
+
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "btn btn-ghost btn-sm";
+      copyBtn.textContent = "复制直链";
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(fmt.url);
+          showToast("已复制源站直链（不经过 VPS）", "ok");
+        } catch {
+          showToast("复制失败，请长按「源站打开」复制链接", "err");
+        }
+      });
+
+      actions.append(openLink, copyBtn);
+      row.append(meta, actions);
+      list.appendChild(row);
+    });
+
+    const footerRow = document.createElement("div");
+    footerRow.className = "source-footer-row";
+    const footerTip = document.createElement("span");
+    footerTip.className = "source-hint";
+    footerTip.textContent = "若当前网络无法直连源站或想强制触发文件下载：";
+    const vpsFallbackBtn = document.createElement("button");
+    vpsFallbackBtn.type = "button";
+    vpsFallbackBtn.className = "btn btn-ghost btn-sm";
+    vpsFallbackBtn.textContent = "改用 VPS 代理保存（走 VPS 流量）";
+    vpsFallbackBtn.addEventListener("click", () => handleDirectDownload());
+    footerRow.append(footerTip, vpsFallbackBtn);
+
+    el.previewDirectBox.append(banner, hint, list, footerRow);
+  } else if (directInfo && directInfo.download_url) {
     el.previewDirectBox.className = "preview-direct-box";
     const infoSpan = document.createElement("span");
     const sizeText = formatBytes(directInfo.filesize);
     const metaParts = [directInfo.resolution || directInfo.format_note, directInfo.ext?.toUpperCase(), sizeText].filter(Boolean);
-    infoSpan.textContent = `直下就绪${metaParts.length ? `（${metaParts.join(" · ")}）` : ""}`;
+    infoSpan.textContent = `VPS 代理直下就绪${metaParts.length ? `（${metaParts.join(" · ")}）` : ""}`;
 
     const saveBtn = document.createElement("button");
     saveBtn.type = "button";
@@ -671,7 +848,7 @@ function showPreview({ title, uploader, duration, extractor, thumbnail, directIn
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "btn btn-primary btn-sm";
-    btn.textContent = "改用服务端高清混流下载";
+    btn.textContent = "改用服务端高清混流下载（走 VPS 流量）";
     btn.addEventListener("click", () => handleEnqueueDownload());
 
     el.previewDirectBox.append(span, btn);
@@ -679,6 +856,60 @@ function showPreview({ title, uploader, duration, extractor, thumbnail, directIn
     el.previewDirectBox.className = "preview-direct-box hidden";
   }
   return { directSaveBtn };
+}
+
+async function handleSourceDirect() {
+  const url = getValidatedUrl();
+  if (!url) return;
+  if (!state.config.backendUrl || !state.config.apiKey) {
+    openSettingsDialog();
+    showToast("请先粘贴 YTPTube API Key", "err");
+    return;
+  }
+
+  await runWithUiLock("source", el.sourceBtn, 45000, async () => {
+    const preset = el.presetSelect.value || "default";
+    showToast("正在解析源站 CDN 直链（仅耗 ~50 KB VPS 解析流量）...");
+    try {
+      const qs = new URLSearchParams({ url, preset });
+      const info = await apiFetchJson(`/api/yt-dlp/url/info?${qs.toString()}`, { timeoutMs: 40000 });
+      const extracted = extractDirectSourceFormats(info);
+
+      if (extracted.formats.length > 0) {
+        showPreview({
+          title: info?.title,
+          uploader: info?.uploader || info?.channel,
+          duration: info?.duration,
+          extractor: info?.extractor || detectPlatform(url),
+          thumbnail: info?.thumbnail,
+          sourceDirect: extracted,
+        });
+        showToast(`解析成功：已获取 ${extracted.formats.length} 档源站直链（0 VPS 视频流量）`, "ok");
+      } else if (extracted.ipLocked) {
+        showPreview({
+          title: info?.title,
+          uploader: info?.uploader || info?.channel,
+          duration: info?.duration,
+          extractor: info?.extractor || detectPlatform(url),
+          thumbnail: info?.thumbnail,
+          fallbackMsg: "该平台源站直链绑定了服务器 IP（如 YouTube googlevideo.com），本机无法直接打开，请改用服务端高清混流下载。",
+        });
+        showToast("该平台直链绑定 IP，需走服务端高清混流", "err");
+      } else {
+        showPreview({
+          title: info?.title,
+          uploader: info?.uploader || info?.channel,
+          duration: info?.duration,
+          extractor: info?.extractor || detectPlatform(url),
+          thumbnail: info?.thumbnail,
+          fallbackMsg: "该视频无单文件 MP4 源站直链（可能为 HLS/DASH 分段流），请改用服务端高清混流下载。",
+        });
+        showToast("无单文件源站直链，已提示改用服务端混流", "err");
+      }
+    } catch (err) {
+      showToast(`解析失败：${err.message}`, "err");
+    }
+  });
 }
 
 async function handleDirectDownload() {
@@ -692,7 +923,7 @@ async function handleDirectDownload() {
 
   await runWithUiLock("direct", el.directBtn, 260000, async () => {
     const preset = el.presetSelect.value || "default";
-    showToast("正在解析直下链接（不占服务器盘）...");
+    showToast("正在通过 VPS 代理拉取 MP4（不占硬盘，会消耗 VPS 出站流量）...");
     try {
       const qs = new URLSearchParams({ url, preset });
       const info = await apiFetchJson(`/api/yt-dlp/shortcut/info?${qs.toString()}`, { timeoutMs: 40000 });
@@ -703,7 +934,7 @@ async function handleDirectDownload() {
       const { directSaveBtn } = showPreview({
         title: info.title || info.filename,
         duration: info.duration,
-        extractor: detectPlatform(url) || "直下流",
+        extractor: detectPlatform(url) || "VPS 代理流",
         directInfo: info,
       });
 
@@ -721,7 +952,7 @@ async function handleDirectDownload() {
         extractor: detectPlatform(url) || "提示",
         fallbackMsg: `该视频无单文件直出流或解析失败（${err.message}），YouTube 高清视频建议走服务端混流。`,
       });
-      showToast(`极速直下未命中：${err.message}`, "err");
+      showToast(`VPS 代理直下未命中：${err.message}`, "err");
     }
   });
 }
@@ -756,35 +987,6 @@ async function handleEnqueueDownload() {
       await refreshLists({ silent: true });
     } catch (err) {
       showToast(`提交失败：${err.message}`, "err");
-    }
-  });
-}
-
-async function handleInspect() {
-  const url = getValidatedUrl();
-  if (!url) return;
-  if (!state.config.backendUrl || !state.config.apiKey) {
-    openSettingsDialog();
-    showToast("请先粘贴 YTPTube API Key", "err");
-    return;
-  }
-
-  await runWithUiLock("inspect", el.inspectBtn, 45000, async () => {
-    const preset = el.presetSelect.value || "default";
-    showToast("正在抓取视频元信息...");
-    try {
-      const qs = new URLSearchParams({ url, preset });
-      const info = await apiFetchJson(`/api/yt-dlp/url/info?${qs.toString()}`, { timeoutMs: 40000 });
-      showPreview({
-        title: info?.title,
-        uploader: info?.uploader || info?.channel,
-        duration: info?.duration,
-        extractor: info?.extractor || detectPlatform(url),
-        thumbnail: info?.thumbnail,
-      });
-      showToast("解析成功", "ok");
-    } catch (err) {
-      showToast(`解析失败：${err.message}`, "err");
     }
   });
 }
@@ -1046,7 +1248,7 @@ function bindEvents() {
   el.urlInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      handleDirectDownload();
+      handleSourceDirect();
     }
   });
 
@@ -1073,9 +1275,9 @@ function bindEvents() {
     el.urlInput.focus();
   });
 
-  el.directBtn.addEventListener("click", handleDirectDownload);
+  el.sourceBtn.addEventListener("click", handleSourceDirect);
   el.queueBtn.addEventListener("click", handleEnqueueDownload);
-  el.inspectBtn.addEventListener("click", handleInspect);
+  el.directBtn.addEventListener("click", handleDirectDownload);
 
   el.tabQueue.addEventListener("click", () => switchTab("queue"));
   el.tabDone.addEventListener("click", () => switchTab("done"));

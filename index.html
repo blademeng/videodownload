@@ -103,15 +103,18 @@
         </div>
 
         <div class="action-row">
-          <button id="direct-btn" class="btn btn-primary" type="button">
-            <span>极速直下 MP4</span>
-            <small>适合 LinkedIn / X · 不占服务器盘</small>
+          <button id="source-btn" class="btn btn-primary" type="button">
+            <span>源站直连（0 VPS 流量）</span>
+            <small>LinkedIn / X 解析源站 CDN · 省服务器流量</small>
           </button>
           <button id="queue-btn" class="btn btn-secondary" type="button">
             <span>服务端高清下载</span>
-            <small>支持 YouTube 1080p/4K 混流与队列</small>
+            <small>走 VPS 流量 · 支持 YouTube 1080p/4K 混流</small>
           </button>
-          <button id="inspect-btn" class="btn btn-ghost" type="button">解析预览</button>
+          <button id="direct-btn" class="btn btn-ghost" type="button">
+            <span>VPS 代理直下</span>
+            <small>走 VPS 流量 · 不占硬盘</small>
+          </button>
         </div>
 
         <div id="preview-card" class="preview-card hidden" aria-live="polite">
@@ -141,7 +144,6 @@
 
           <div class="section-tools">
             <button id="refresh-btn" class="btn btn-ghost btn-sm" type="button">刷新</button>
-            <a id="open-ytptube-link" class="btn btn-ghost btn-sm hidden" href="#" target="_blank" rel="noopener noreferrer">打开完整后台</a>
           </div>
         </div>
 
